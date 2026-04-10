@@ -1,0 +1,7 @@
+chromadb
+anthropic
+python-dotenv
+rich
+mcp[cli]
+feedparser
+httpx

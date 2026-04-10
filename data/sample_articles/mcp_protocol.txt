@@ -1,0 +1,82 @@
+MCP协议详解：AI工具调用标准化的破局之道
+
+一、背景：工具调用的碎片化困境
+
+在MCP协议出现之前，AI应用与外部工具的集成面临严重的碎片化问题。每个AI框架都有自己的工具定义格式：LangChain有自己的Tool接口，OpenAI有Function Calling的JSON Schema，Anthropic有Tool Use的格式规范。同一个工具（如搜索引擎、数据库查询）需要为不同框架编写多套适配代码，维护成本极高。
+
+更深层的问题是：工具的"提供方"（如提供搜索能力的服务）和"使用方"（AI应用）之间没有统一的通信协议，导致工具复用率低、生态割裂。
+
+2024年11月，Anthropic发布了Model Context Protocol（MCP），试图成为AI工具调用领域的"HTTP协议"——一个开放、标准、与模型无关的通信规范。
+
+二、MCP的核心定位
+
+MCP的设计目标是解决一个核心问题：**如何让AI模型以标准化方式访问外部工具和数据源？**
+
+MCP不是另一个AI框架，而是一个通信协议层。它定义了：
+- AI应用（Client）如何发现和调用外部能力（Server提供的工具）；
+- 工具的描述格式（输入参数、输出格式、使用说明）；
+- 会话生命周期的管理方式（连接建立、能力协商、会话终止）。
+
+协议底层基于JSON-RPC 2.0，支持stdio（本地进程间通信）和SSE（Server-Sent Events，远程HTTP通信）两种传输方式，兼顾本地部署和云端服务两种场景。
+
+三、架构：Client、Server与Host
+
+MCP定义了清晰的三层架构：
+
+**Host（宿主）**：运行AI模型的应用程序，如Claude Desktop、Cursor、Zed等IDE。Host负责管理MCP Client的生命周期，协调用户交互、模型推理和工具调用的整体流程。
+
+**Client（客户端）**：嵌入在Host中的协议适配层，负责与MCP Server建立连接、发送请求、解析响应。一个Host通常维护多个Client实例，每个Client对应一个Server连接。
+
+**Server（服务端）**：独立进程或远程服务，向Client暴露具体能力。Server是工具能力的实际提供者，可以是本地运行的脚本（通过stdio通信），也可以是远程部署的HTTP服务（通过SSE通信）。
+
+这种架构的优势在于：Server与Host完全解耦，Server开发者无需关心Host的实现细节，Host开发者无需关心工具的具体实现，双方通过MCP协议约定的接口交互。
+
+四、MCP Server的三类能力
+
+MCP协议定义了Server可以向Client暴露的三类能力：
+
+**工具（Tools）**：可被AI模型主动调用的函数，类似于Function Calling。工具有明确的输入Schema（JSON Schema格式）和输出格式。典型工具包括：搜索引擎查询、数据库写入、文件操作、API调用等。工具的调用需要模型决策（何时调用、传入什么参数）。
+
+**资源（Resources）**：Server提供的只读数据源，模型可以请求读取。资源通过URI标识，如`file:///path/to/doc`或`postgres://db/table`。资源适合暴露文档、数据库记录等需要模型理解的上下文信息，由Host决定何时加载（而非模型主动触发）。
+
+**提示词（Prompts）**：预定义的Prompt模板，Server可以向Client提供可复用的Prompt片段。用户可以在Host界面中选择并触发这些Prompt，适合封装最佳实践的使用方式。
+
+五、能力发现与协商机制
+
+MCP的优雅之处在于其动态的能力发现机制。当Client连接到Server时，双方首先进行握手（initialize请求），交换协议版本和能力清单。Client随后可以调用`tools/list`、`resources/list`、`prompts/list`接口，动态获取Server当前暴露的全部能力。
+
+这意味着Server可以动态地增减工具（如根据用户权限暴露不同工具集），Client无需预先硬编码工具清单，实现了真正的动态能力发现。
+
+六、安全模型
+
+MCP的安全设计遵循以下原则：
+
+**用户同意**：工具调用需要经过Host层的用户确认机制，防止模型在未经授权的情况下执行高风险操作。
+
+**权限隔离**：Server只能访问其被显式授权的资源，不同Server之间相互隔离，无法通过协议层访问彼此的内部状态。
+
+**传输安全**：远程MCP Server应使用HTTPS+SSE传输，配合OAuth 2.0进行身份认证，确保通信安全。
+
+**沙箱建议**：本地stdio类型的Server建议在容器或受限进程中运行，防止恶意Server访问宿主机敏感文件。
+
+七、生态现状（2026年）
+
+MCP发布后迅速获得广泛采用。截至2026年初，已有超过3000个公开的MCP Server覆盖主流应用场景：
+
+- **开发工具类**：GitHub（代码库操作）、Jira（工单管理）、Sentry（错误追踪）；
+- **数据库类**：PostgreSQL、MySQL、MongoDB、SQLite的标准MCP Server；
+- **文件与存储类**：文件系统操作、Google Drive、Dropbox；
+- **搜索与信息类**：Brave Search、Tavily、Wikipedia；
+- **通信类**：Slack、Gmail、Linear。
+
+支持MCP的Host应用也持续扩展，除Claude Desktop外，Cursor、Zed、Continue、Windsurf等主流AI编程工具均已原生支持MCP。
+
+八、MCP与Function Calling的关系
+
+MCP与OpenAI Function Calling等现有工具调用机制并非替代关系。Function Calling定义的是模型如何在对话中触发工具调用的接口格式，属于模型层协议；MCP定义的是工具能力如何被发现、传输和执行，属于基础设施层协议。
+
+两者可以配合使用：Host可以通过MCP发现并加载工具定义，再将工具定义转换为模型所需的Function Calling格式传入推理接口。MCP扮演的是"工具注册中心"的角色，Function Calling扮演的是"工具调用触发器"的角色。
+
+九、展望
+
+MCP的出现标志着AI工具调用生态从野蛮生长走向标准化。未来的演进方向包括：多模态工具支持（图像、音频输入输出）、工具能力的版本管理与兼容性声明、分布式MCP Server的注册与发现机制，以及面向企业的权限管理与审计扩展。如果MCP能够持续获得主流AI厂商和开发者社区的支持，它有望成为AI应用基础设施的重要标准之一。
